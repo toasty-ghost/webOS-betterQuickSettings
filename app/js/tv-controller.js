@@ -45,9 +45,6 @@
         raw = res.values.arrayExt.filter(function (item) {
           return item && item.visible !== false && item.active !== false;
         });
-        if (raw.length === 0) {
-          raw = res.values.arrayExt;
-        }
       } else if (Array.isArray(res.values)) {
         raw = res.values;
       } else if (Array.isArray(res.results) && res.results[0] && Array.isArray(res.results[0].values)) {
@@ -64,10 +61,16 @@
     }
 
     commitBacklight(val) {
+      var self = this;
       return global.Luna.call('luna://com.webos.settingsservice', 'setSystemSettings', {
         category: 'picture',
-        settings: { backlight: val }
-      }).catch(function () {});
+        settings: { backlight: String(val) }
+      }).catch(function (err) {
+        console.warn('Better Quick Settings: brightness update failed', err);
+        if (self.state.backlight === val) {
+          return self.loadPictureValues().catch(function () {});
+        }
+      });
     }
 
     scheduleBacklight(val, immediate) {
@@ -245,9 +248,12 @@
             return cfg.onSuccess();
           }
         })
-        .catch(function () {
-          self.state[cfg.stateKey] = prev;
-          self._notify(cfg.topic);
+        .catch(function (err) {
+          console.warn('Better Quick Settings: ' + cfg.stateKey + ' update failed', err);
+          if (self.state[cfg.stateKey] === mode) {
+            self.state[cfg.stateKey] = prev;
+            self._notify(cfg.topic);
+          }
         });
     }
 

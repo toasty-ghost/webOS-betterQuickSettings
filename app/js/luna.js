@@ -13,7 +13,8 @@
   // Prevents premature Chromium garbage collection of in-flight WebOSServiceBridge instances
   var activeBridges = new Set();
   var isElevated = false;
-  var elevationPromise = null;
+  var serviceQueue = Promise.resolve();
+  var lastServiceReply = 0;
   var ELEVATE_CMD =
     '/media/developer/apps/usr/palm/services/org.webosbrew.hbchannel.service/elevate-service ' +
     SERVICE_ID + ' && ls-control scan-services';
@@ -165,37 +166,58 @@
   }
 
   function ensureElevated() {
-    if (!isWebOS || isElevated) {
+    // The webOS service can stop after five seconds without an active request.
+    if (isElevated && Date.now() - lastServiceReply < 3000) {
       return Promise.resolve();
     }
-    if (elevationPromise) {
-      return elevationPromise;
-    }
 
-    elevationPromise = rawCall('luna://' + SERVICE_ID + '/ping', {}, 2500)
+    return rawCall('luna://' + SERVICE_ID + '/ping', {}, 2500)
       .catch(function () { return null; })
       .then(function (res) {
         if (res && res.returnValue && res.uid === 0) {
           isElevated = true;
+          lastServiceReply = Date.now();
           return;
         }
-        // Self-elevate once after standalone .ipk installs (Dev Manager / Homebrew Channel)
+        // Self-elevate after standalone .ipk installs, then confirm the new process.
         return rawCall('luna://org.webosbrew.hbchannel.service/exec', { command: ELEVATE_CMD }, 8000)
           .then(function () {
-            return new Promise(function (resolve) {
-              setTimeout(function () {
-                isElevated = true;
-                resolve();
-              }, 450);
-            });
+            return new Promise(function (resolve) { setTimeout(resolve, 450); });
+          })
+          .then(function () {
+            return rawCall('luna://' + SERVICE_ID + '/ping', {}, 2500);
+          })
+          .then(function (ping) {
+            if (!ping || ping.uid !== 0) {
+              throw { errorText: 'Better Quick Settings service is not running as root' };
+            }
+            isElevated = true;
+            lastServiceReply = Date.now();
           });
-      })
-      .catch(function (err) {
-        elevationPromise = null;
-        throw err;
       });
+  }
 
-    return elevationPromise;
+  function callService(targetUri, payload) {
+    function send() {
+      return ensureElevated().then(function () {
+        return rawCall(targetUri, payload, 3000);
+      }).then(function (response) {
+        lastServiceReply = Date.now();
+        return response;
+      });
+    }
+
+    // Keep reads and writes ordered across WebAppMgr and service restarts.
+    var request = serviceQueue.then(send).catch(function (err) {
+      var message = err && err.errorText;
+      if (message !== 'Message not processed.' && !(message && message.indexOf('Timeout: ') === 0)) {
+        throw err;
+      }
+      isElevated = false;
+      return send();
+    });
+    serviceQueue = request.catch(function () {});
+    return request;
   }
 
   function call(serviceUri, method, params) {
@@ -235,9 +257,7 @@
       return rawCall(targetUri, targetPayload, 3000);
     }
 
-    return ensureElevated().then(function () {
-      return rawCall(targetUri, targetPayload, 3000);
-    });
+    return callService(targetUri, targetPayload);
   }
 
   /**

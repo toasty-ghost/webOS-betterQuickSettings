@@ -5,6 +5,7 @@
  */
 'use strict';
 
+var execFile = require('child_process').execFile;
 var Service = require('webos-service');
 var service = new Service('io.github.sqoutv.betterquicksettings.service');
 
@@ -34,7 +35,7 @@ service.register('settings', function (message) {
   var method = payload.method;
   var params = payload.params || {};
 
-  if (!ALLOWED_SETTINGS_METHODS[method]) {
+  if (!Object.prototype.hasOwnProperty.call(ALLOWED_SETTINGS_METHODS, method)) {
     message.respond({
       returnValue: false,
       errorText: 'Method not allowed: ' + String(method)
@@ -42,13 +43,27 @@ service.register('settings', function (message) {
     return;
   }
 
-  service.call('luna://com.webos.settingsservice/' + method, params, function (res) {
-    if (res && res.payload) {
-      message.respond(res.payload);
+  // Use a one-shot LS2 client on webOS 26. The shared Node connection can
+  // disappear before a settings response reaches the overlay on this firmware.
+  var uri = 'luna://com.webos.settingsservice/' + method;
+  execFile('/usr/bin/luna-send', ['-n', '1', uri, JSON.stringify(params)], {
+    timeout: 2400,
+    maxBuffer: 1024 * 1024
+  }, function (error, stdout) {
+    var response;
+    if (!error) {
+      try {
+        response = JSON.parse(stdout);
+      } catch (parseError) {
+        response = null;
+      }
+    }
+    if (response && typeof response.returnValue === 'boolean') {
+      message.respond(response);
     } else {
       message.respond({
         returnValue: false,
-        errorText: 'Empty response from com.webos.settingsservice'
+        errorText: error && error.killed ? 'Timeout: ' + uri : 'Invalid response from ' + uri
       });
     }
   });
